@@ -1,0 +1,165 @@
+name: Build Unsigned iOS IPA (Windows Sideload)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "选择要编译的 iOS 目标（推荐默认 V2 官方 App 插件，无需刷固件）"
+        required: true
+        default: "v2-ios107-addon"
+        type: choice
+        options:
+          - v2-ios107-addon
+          - v1-companion-device
+      bundle_id:
+        description: "目标 Bundle ID（V2 插件必须与侧载后实际 Bundle ID 完全一致！Sideloadly 自定义填写同值；默认 com.rayneo.venus.pub）"
+        required: true
+        default: "com.rayneo.venus.pub"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-v2-ios107-addon:
+    name: Build V2 Official Addon (1.0.7 / 230) Unsigned IPA
+    if: ${{ inputs.target == 'v2-ios107-addon' }}
+    runs-on: macos-latest
+    env:
+      BUNDLE_ID: ${{ inputs.bundle_id }}
+      STOCK_IPA_URL: https://github.com/Turbo1123/Turbo-IO/releases/download/rayneo-ios-1.0.7-230/RayNeo_AI_1.0.7_230_decrypted_unsigned_original.ipa
+      STOCK_IPA_SHA256: 50df3954845e3bc2e34f9ba6def8c3837e9d1a6c232f36f3a975dd08152a3ff7
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate inputs and Xcode environment
+        run: |
+          set -euo pipefail
+          if [[ ! "$BUNDLE_ID" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+\.[A-Za-z0-9.-]+$ ]]; then
+            echo "Invalid bundle_id: $BUNDLE_ID" >&2
+            exit 2
+          fi
+          xcodebuild -version
+          node -v
+
+      - name: Build TurboIOPrivateAddon.dylib (no-flash safe mode)
+        run: |
+          set -euo pipefail
+          cd official-addon/ios107-edition
+          if [[ ! -f PrivateBootstrap.m ]]; then
+            cp ../PrivateBootstrap.m ../PrivateBootstrap.h .
+          fi
+          TIO_CLASSIC_BINDINGS=1 bash build.sh embedded "$BUNDLE_ID"
+          ls -lh build/embedded/TurboIOPrivateAddon.dylib
+
+      - name: Download & verify stock unsigned 1.0.7 (230) IPA
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/rayneo-dl /tmp/rayneo-stock-107
+          curl -fSL --retry 3 --retry-delay 5 \
+            -o /tmp/rayneo-dl/stock.ipa \
+            "$STOCK_IPA_URL"
+          echo "${STOCK_IPA_SHA256}  /tmp/rayneo-dl/stock.ipa" | shasum -a 256 -c -
+          unzip -q /tmp/rayneo-dl/stock.ipa -d /tmp/rayneo-stock-107
+          test -d /tmp/rayneo-stock-107/Payload/Runner.app
+
+      - name: Embed TurboIOPrivateAddon.dylib into Runner.app
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/rayneo-out
+          mkdir -p /tmp/rayneo-out/Payload
+          node official-addon/ios107-edition/macho-embed.mjs \
+            "/tmp/rayneo-stock-107/Payload/Runner.app" \
+            "/tmp/rayneo-out/Payload/Runner.app" \
+            "$PWD/official-addon/ios107-edition/build/embedded/TurboIOPrivateAddon.dylib" \
+            "$BUNDLE_ID"
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          OUT_IPA="$PWD/dist/TurboIO-V2-1.0.7-unsigned.ipa"
+          (cd /tmp/rayneo-out && ditto -c -k --sequesterRsrc --keepParent Payload "$OUT_IPA")
+          shasum -a 256 "$OUT_IPA" > dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
+          ls -lh dist/
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TurboIO-V2-1.0.7-unsigned-ipa
+          path: |
+            dist/TurboIO-V2-1.0.7-unsigned.ipa
+            dist/SHA256SUMS.txt
+          retention-days: 14
+
+  build-v1-companion-device:
+    name: Build V1 RayNeoCompanionDevice Unsigned IPA
+    if: ${{ inputs.target == 'v1-companion-device' }}
+    runs-on: macos-latest
+    env:
+      RAW_BUNDLE_ID: ${{ inputs.bundle_id }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project & RayneoNet swiftmodule
+        run: |
+          set -euo pipefail
+          xcodegen generate --spec apps/RayNeoCompanion/project-device.yml
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          mkdir -p core-probe/RecoveredInterface/build/RayneoNet.swiftmodule
+          xcrun swiftc -emit-module -parse-as-library -module-name RayneoNet \
+            -target arm64-apple-ios16.0 -sdk "$SDK_PATH" \
+            core-probe/RecoveredInterface/RayneoNet.swift \
+            -emit-module-path core-probe/RecoveredInterface/build/RayneoNet.swiftmodule/arm64-apple-ios.swiftmodule
+
+      - name: Build RayNeoCompanionDevice (unsigned)
+        run: |
+          set -euo pipefail
+          TARGET_BUNDLE="$RAW_BUNDLE_ID"
+          if [[ "$TARGET_BUNDLE" == "com.rayneo.venus.pub" ]]; then
+            TARGET_BUNDLE="io.turboio.companion"
+          fi
+          xcodebuild \
+            -project apps/RayNeoCompanion/RayNeoCompanion.xcodeproj \
+            -scheme RayNeoCompanionDevice \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath apps/RayNeoCompanion/build \
+            PRODUCT_BUNDLE_IDENTIFIER="$TARGET_BUNDLE" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/v1-out
+          mkdir -p /tmp/v1-out/Payload dist
+          cp -R apps/RayNeoCompanion/build/Build/Products/Release-iphoneos/RayNeoCompanion.app /tmp/v1-out/Payload/
+          rm -rf /tmp/v1-out/Payload/RayNeoCompanion.app/Frameworks/*/_CodeSignature
+          OUT_IPA="$PWD/dist/RayNeoCompanion-V1-unsigned.ipa"
+          (cd /tmp/v1-out && ditto -c -k --sequesterRsrc --keepParent Payload "$OUT_IPA")
+          shasum -a 256 "$OUT_IPA" > dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
+          ls -lh dist/
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RayNeoCompanion-V1-unsigned-ipa
+          path: |
+            dist/RayNeoCompanion-V1-unsigned.ipa
+            dist/SHA256SUMS.txt
+          retention-days: 14
