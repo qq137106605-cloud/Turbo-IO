@@ -55,8 +55,15 @@ jobs:
           if [[ ! -f PrivateBootstrap.m ]]; then
             cp ../PrivateBootstrap.m ../PrivateBootstrap.h .
           fi
-          TIO_CLASSIC_BINDINGS=1 bash build.sh embedded "$BUNDLE_ID"
-          ls -lh build/embedded/TurboIOPrivateAddon.dylib
+          # NavigationUI.m unconditionally calls TNVLifecycle/TNVStatus/TNVReplayPaused and
+          # uses -[TIONavigationPanel refreshDisplayHUD]; those symbols live in
+          # NativeNavigationUI.m / DisplayHUDRenderer.m, which build.sh only adds to the
+          # compile list when TIO_DISPLAY_PHONE=1 (and that gate itself requires
+          # TIO_IMAGE_RX_LAB=1). Without them the default embedded build fails to compile.
+          # TIO_OTA_FLASH_ENABLED / TIO_DISPLAY_FLASH stay OFF: no firmware flashing code.
+          TIO_IMAGE_RX_LAB=1 TIO_DISPLAY_PHONE=1 TIO_CLASSIC_BINDINGS=1 \
+            bash build.sh embedded "$BUNDLE_ID"
+          ls -lh build/image-rx-lab/TurboIOPrivateAddon.dylib
 
       - name: Download & verify stock unsigned 1.0.7 (230) IPA
         run: |
@@ -77,7 +84,7 @@ jobs:
           node official-addon/ios107-edition/macho-embed.mjs \
             "/tmp/rayneo-stock-107/Payload/Runner.app" \
             "/tmp/rayneo-out/Payload/Runner.app" \
-            "$PWD/official-addon/ios107-edition/build/embedded/TurboIOPrivateAddon.dylib" \
+            "$PWD/official-addon/ios107-edition/build/image-rx-lab/TurboIOPrivateAddon.dylib" \
             "$BUNDLE_ID"
 
       - name: Package unsigned IPA
