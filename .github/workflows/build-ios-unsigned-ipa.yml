@@ -86,6 +86,7 @@ jobs:
             "/tmp/rayneo-out/Payload/Runner.app" \
             "$PWD/official-addon/ios107-edition/build/image-rx-lab/TurboIOPrivateAddon.dylib" \
             "$BUNDLE_ID"
+          plutil -remove UISupportedDevices "/tmp/rayneo-out/Payload/Runner.app/Info.plist" || true
 
       - name: Package unsigned IPA
         run: |
